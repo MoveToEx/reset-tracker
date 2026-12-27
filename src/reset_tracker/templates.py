@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -69,7 +70,7 @@ _BUILTIN_TEMPLATES = {
         {% if timezone != "UTC" %},
         {
           "name": {{ ("Announced at (" ~ timezone ~ ")") | tojson }},
-          "value": {{ event.announced_at | tojson }}
+          "value": {{ event.announced_at | display_time | tojson }}
         }
         {% endif %}
         {% if event.probability is not none %},
@@ -102,13 +103,13 @@ _BUILTIN_TEMPLATES = {
         {% if event.expected_at is not none %},
         {
           "name": {{ ("Expected by (" ~ timezone ~ ")") | tojson }},
-          "value": {{ event.expected_at | tojson }}
+          "value": {{ event.expected_at | display_time | tojson }}
         }
         {% endif %}
         {% if event.effective_at is not none %},
         {
           "name": {{ ("Reset effective at (" ~ timezone ~ ")") | tojson }},
-          "value": {{ event.effective_at | tojson }}
+          "value": {{ event.effective_at | display_time | tojson }}
         }
         {% endif %}
         {% if event.banked_state is not none %},
@@ -143,7 +144,13 @@ def _limit(value: str, units: int) -> str:
     return value.encode("utf-16-le")[: units * 2].decode("utf-16-le", errors="ignore")
 
 
+def _display_time(value: str) -> str:
+    """Keep the localized wall time for display in a timezone-labeled field."""
+    return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M:%S")
+
+
 _environment.filters["limit_utf16"] = _limit
+_environment.filters["display_time"] = _display_time
 
 
 def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) -> RenderedRequest:

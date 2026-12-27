@@ -85,8 +85,9 @@ Both presets, custom templates and CLI previews use the configured zone for
 UTC is the default and keeps the `Z` suffix. Other zones use each instant's
 numeric offset, including daylight saving changes. For example, the same instant
 can appear as `2026-01-01T18:00:00.000000Z` or `2026-01-02T02:00:00.000000+08:00`.
-Discord includes an explicit announcement field for non-UTC zones so the chosen
-time is visible alongside the embed timestamp. Source text, including times
+Discord shows times as `2026-12-27 10:18:44` with the timezone in the field
+label. Non-UTC zones also get an explicit announcement field. The native embed
+timestamp keeps its ISO 8601 format. Source text, including times
 written in the summary or forecast window label, stays verbatim.
 
 Stored timestamps and logs stay in UTC. Pending deliveries use the current
@@ -178,6 +179,8 @@ Templates receive `event`, `detected_at` and the resolved timezone name as
 `timezone` (for example, `{{ timezone | tojson }}`), with standard Jinja filters
 and strict undefined-variable handling. The `limit_utf16(n)` filter bounds text
 to `n` UTF-16 units, including emoji, for Discord character limits.
+Use `{{ event.announced_at | display_time | tojson }}` in custom JSON fields
+to match Discord's readable time format. Keep the native embed `timestamp` in ISO 8601.
 Startup validation renders a sample payload; failures specific to real data pause
 the endpoint at delivery time.
 

@@ -92,8 +92,8 @@ def test_discord_timezone_follows_dst_at_each_instant():
     embed = json.loads(request.body)["embeds"][0]
     fields = {field["name"]: field["value"] for field in embed["fields"]}
     assert embed["timestamp"] == "2026-03-08T01:45:00.000000-05:00"
-    assert fields["Announced at (America/New_York)"] == embed["timestamp"]
-    assert fields["Expected by (America/New_York)"] == "2026-03-08T03:15:00.000000-04:00"
+    assert fields["Announced at (America/New_York)"] == "2026-03-08 01:45:00"
+    assert fields["Expected by (America/New_York)"] == "2026-03-08 03:15:00"
     assert fields["Forecast window"] == event.window_label
 
 
@@ -330,7 +330,7 @@ def test_discord_is_bounded_credited_and_preserves_query_parameters(summary):
     assert fields["24h cadence probability"] == "32%"
     assert fields["48h cadence probability"] == "53%"
     assert fields["Forecast window"] == event.window_label
-    assert fields["Expected by (UTC)"] == event.to_dict()["expected_at"]
+    assert fields["Expected by (UTC)"] == "2026-01-02 12:00:00"
     assert all(len(value.encode("utf-16-le")) // 2 <= 1024 for value in fields.values())
     embed_text = (
         embed["title"]

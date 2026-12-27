@@ -67,7 +67,7 @@ def test_pending_confirmation_uses_current_timezones_while_storage_stays_utc(
         saved = store.connection.execute("SELECT payload FROM events").fetchone()[0]
         assert json.loads(saved)["effective_at"] == "2026-01-02T19:15:00.000000Z"
     fields = {field["name"]: field["value"] for field in sent["/discord"]["embeds"][0]["fields"]}
-    assert fields["Reset effective at (Asia/Shanghai)"] == "2026-01-03T03:15:00.000000+08:00"
+    assert fields["Reset effective at (Asia/Shanghai)"] == "2026-01-03 03:15:00"
     assert sent["/json"]["event"]["effective_at"] == "2026-01-03T01:00:00.000000+05:45"
     assert sent["/json"]["detected_at"] == sent["/json"]["event"]["effective_at"]
 
