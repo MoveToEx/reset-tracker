@@ -97,7 +97,7 @@ timezone when rendered, including after a restart.
 
 | Preset | Body |
 | --- | --- |
-| `discord` | A rich embed labeled “🔄 Codex reset forecast”, “✅ Codex reset confirmed”, or “🎟️ Codex banked reset”. Forecasts include probabilities and the expected window; confirmations include the effect/observation time; banked reports include their state and source. All include source links and tracker attribution. Mentions are disabled; `wait=true` confirms message storage. Existing query parameters such as `thread_id` are preserved. |
+| `discord` | A rich embed labeled “🔄 Codex reset forecast”, “✅ Codex reset confirmed”, or “🎟️ Codex banked reset”. Forecasts include the signal probability and expected window; confirmations include the effect/observation time; banked reports include their state and source. All include source links and tracker attribution. Mentions are disabled; `wait=true` confirms message storage. Existing query parameters such as `thread_id` are preserved. |
 | `generic_json` | `{"event": {...}, "detected_at": "..."}` containing the normalized event. |
 
 Each event exposes `id`, `announced_at`, `summary`, `url`, `provider`, `source_url`,
@@ -127,20 +127,16 @@ service does not infer availability from a grant flag or an elapsed deadline.
 `"archive"`, or `null` if absent. An observed availability report refers to the
 tracker's monitoring accounts. Both fields are `null` on other event kinds.
 
-Forecasts also expose numeric percentage fields, each on a **0–100** scale:
-
-| Template field | Source and meaning |
-| --- | --- |
-| `event.probability` | Official signal probability from `probabilities.signal_percent`, falling back to `official_signal.score.value` or `probabilities.commitment × 100`. |
-| `event.probability_24h` | The separate 24-hour cadence estimate, `probabilities.rounded_24h`. |
-| `event.probability_48h` | The separate 48-hour cadence estimate, `probabilities.rounded_48h`. |
-
-Unknown values are `null`, including probabilities on legacy queued events.
-Signal probability and cadence estimates are distinct; for example, a 93% official
-signal can coexist with 32% and 53% cadence estimates. Values are captured when the
-forecast is first detected and preserved through delivery retries.
+Both built-in presets omit the 24h and 48h cadence estimates. Forecasts use
+`event.probability` for the official signal probability on a **0–100** scale.
+It comes from `probabilities.signal_percent`, falling back to
+`official_signal.score.value` or `probabilities.commitment × 100`. Unknown values
+are `null`. The initial value is preserved through delivery retries.
 
 ### Custom Jinja2 payloads
+
+Custom templates still have access to `event.probability_24h` and
+`event.probability_48h` for compatibility.
 
 ```toml
 [[webhooks]]
@@ -158,8 +154,6 @@ body_template = '''
   "announcement": {{ event.url | tojson }},
   "source": {{ event.source_url | tojson }},
   "probability": {{ event.probability | tojson }},
-  "probability_24h": {{ event.probability_24h | tojson }},
-  "probability_48h": {{ event.probability_48h | tojson }},
   "expected_at": {{ event.expected_at | tojson }},
   "effective_at": {{ event.effective_at | tojson }},
   "detected_at": {{ detected_at | tojson }}

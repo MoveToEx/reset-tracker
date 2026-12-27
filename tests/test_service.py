@@ -267,8 +267,8 @@ def test_forecast_for_previously_delivered_commitment_sends_probability_after_re
     event = json.loads(requests[0].content)["event"]
     assert event["kind"] == "forecast"
     assert event["probability"] == 93
-    assert event["probability_24h"] == 32
-    assert event["probability_48h"] == 53
+    assert "probability_24h" not in event
+    assert "probability_48h" not in event
     assert event["expected_at"] == forecast.to_dict()["expected_at"]
 
 

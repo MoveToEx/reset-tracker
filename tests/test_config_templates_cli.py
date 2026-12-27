@@ -305,7 +305,19 @@ def test_text_template():
 
 def test_generic_json():
     request = render_request(WebhookConfig("generic", "https://example.com"), sample_event(), "now")
-    assert json.loads(request.body) == {"event": sample_event().to_dict(), "detected_at": "now"}
+    expected = sample_event().to_dict()
+    del expected["probability_24h"], expected["probability_48h"]
+    assert json.loads(request.body) == {"event": expected, "detected_at": "now"}
+
+
+def test_custom_template_can_still_request_cadence_estimates():
+    webhook = WebhookConfig(
+        "custom",
+        "https://example.com",
+        preset="custom",
+        body_template='{"cadence": {{ [event.probability_24h, event.probability_48h] | tojson }}}',
+    )
+    assert json.loads(render_request(webhook, sample_event(), "now").body) == {"cadence": [32, 53]}
 
 
 @pytest.mark.parametrize("summary", ["@everyone " * 1000, "\U0001f600" * 2000])
@@ -327,8 +339,8 @@ def test_discord_is_bounded_credited_and_preserves_query_parameters(summary):
     assert fields["Announcement"] == event.url
     assert fields["Data"] == event.source_url
     assert fields["Signal probability"] == "93%"
-    assert fields["24h cadence probability"] == "32%"
-    assert fields["48h cadence probability"] == "53%"
+    assert "24h cadence probability" not in fields
+    assert "48h cadence probability" not in fields
     assert fields["Forecast window"] == event.window_label
     assert fields["Expected by (UTC)"] == "2026-01-02 12:00:00"
     assert all(len(value.encode("utf-16-le")) // 2 <= 1024 for value in fields.values())

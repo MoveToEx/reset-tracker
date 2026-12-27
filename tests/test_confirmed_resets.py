@@ -325,7 +325,11 @@ def test_confirmation_webhooks_label_actual_reset_and_include_effect_time(preset
     webhook = WebhookConfig("test", "https://example.com/webhook", preset=preset)
     payload = json.loads(render_request(webhook, event, "detected-now").body)
     if preset == "generic_json":
-        assert payload == {"event": event.to_dict(), "detected_at": "detected-now"}
+        assert payload["detected_at"] == "detected-now"
+        assert payload["event"]["kind"] == "confirmed"
+        assert payload["event"]["effective_at"] == event.to_dict()["effective_at"]
+        assert "probability_24h" not in payload["event"]
+        assert "probability_48h" not in payload["event"]
     else:
         embed = payload["embeds"][0]
         assert embed["title"] == "✅ Codex reset confirmed"

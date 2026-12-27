@@ -80,20 +80,6 @@ _BUILTIN_TEMPLATES = {
           "inline": true
         }
         {% endif %}
-        {% if event.probability_24h is not none %},
-        {
-          "name": "24h cadence probability",
-          "value": {{ ("%g%%" | format(event.probability_24h)) | tojson }},
-          "inline": true
-        }
-        {% endif %}
-        {% if event.probability_48h is not none %},
-        {
-          "name": "48h cadence probability",
-          "value": {{ ("%g%%" | format(event.probability_48h)) | tojson }},
-          "inline": true
-        }
-        {% endif %}
         {% if event.window_label %},
         {
           "name": "Forecast window",
@@ -168,6 +154,9 @@ def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) 
             )
         template = webhook.body_template
         if template is None:
+            # Keep cadence estimates available to existing custom templates only.
+            context.pop("probability_24h", None)
+            context.pop("probability_48h", None)
             template = _BUILTIN_TEMPLATES.get(webhook.preset, "")
         rendered = _environment.from_string(template).render(
             event=context, detected_at=detected_at, timezone=webhook.timezone

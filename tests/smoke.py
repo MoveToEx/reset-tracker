@@ -144,10 +144,10 @@ def smoke(directory: Path) -> None:
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             event = payload["event"]
+            assert "probability_24h" not in event
+            assert "probability_48h" not in event
             if event["kind"] == "forecast":
                 assert event["probability"] == 93
-                assert event["probability_24h"] == 32
-                assert event["probability_48h"] == 53
                 assert event["expected_at"] is not None
                 assert event["effective_at"] is None
             elif event["kind"] == "confirmed":
