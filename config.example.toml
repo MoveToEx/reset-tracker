@@ -2,6 +2,8 @@ interval_seconds = 600
 # Confirmations and banked resets share the timeline schedule (minimum 60 seconds).
 confirmation_interval_seconds = 120
 request_timeout_seconds = 20
+# IANA timezone for all webhook timestamps, e.g. "Asia/Shanghai" or "America/New_York".
+timezone = "UTC"
 # Group confirmation posts within 30 minutes of an occurrence's fixed first timestamp.
 # Set to 0 to disable time-window grouping; explicit reset IDs/effect times still match.
 confirmation_dedup_window_seconds = 1800
@@ -14,6 +16,8 @@ providers = ["codex_reset"]
 id = "discord"
 url = "${DISCORD_WEBHOOK_URL}"
 preset = "discord"
+# Optional override for this endpoint only.
+# timezone = "Asia/Shanghai"
 
 # Optional: override the complete Discord JSON body, including rich embeds.
 # body_template = '''

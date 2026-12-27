@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 import httpx
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
-from .models import ResetEvent
+from .models import ResetEvent, parse_timestamp
 
 PRESETS = {
     "generic_json": "Normalized event and detection timestamp as JSON",
@@ -24,6 +25,7 @@ class WebhookConfig:
     headers: dict[str, str] | None = None
     body_format: str = "json"
     body_template: str | None = None
+    timezone: str = "UTC"
 
 
 class RenderError(Exception):
@@ -64,6 +66,12 @@ _BUILTIN_TEMPLATES = {
           "name": "Data",
           "value": {{ event.source_url | limit_utf16(250) | tojson }}
         }
+        {% if timezone != "UTC" %},
+        {
+          "name": {{ ("Announced at (" ~ timezone ~ ")") | tojson }},
+          "value": {{ event.announced_at | tojson }}
+        }
+        {% endif %}
         {% if event.probability is not none %},
         {
           "name": "Signal probability",
@@ -93,13 +101,13 @@ _BUILTIN_TEMPLATES = {
         {% endif %}
         {% if event.expected_at is not none %},
         {
-          "name": "Expected by (UTC)",
+          "name": {{ ("Expected by (" ~ timezone ~ ")") | tojson }},
           "value": {{ event.expected_at | tojson }}
         }
         {% endif %}
         {% if event.effective_at is not none %},
         {
-          "name": "Reset effective at (UTC)",
+          "name": {{ ("Reset effective at (" ~ timezone ~ ")") | tojson }},
           "value": {{ event.effective_at | tojson }}
         }
         {% endif %}
@@ -139,15 +147,26 @@ _environment.filters["limit_utf16"] = _limit
 
 
 def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) -> RenderedRequest:
-    # Template expressions and filters can raise Python exceptions outside
-    # Jinja's hierarchy. Contain them at the template execution boundary.
+    # Localize only the template context. Queued payloads and watermarks stay in UTC.
     context = event.to_dict()
     try:
+        if webhook.timezone != "UTC":
+            zone = ZoneInfo(webhook.timezone)
+            for field in ("announced_at", "expected_at", "effective_at"):
+                value = getattr(event, field)
+                if value is not None:
+                    context[field] = value.astimezone(zone).isoformat(timespec="microseconds")
+            detected_at = (
+                parse_timestamp(detected_at).astimezone(zone).isoformat(timespec="microseconds")
+            )
         template = webhook.body_template
         if template is None:
             template = _BUILTIN_TEMPLATES.get(webhook.preset, "")
-        rendered = _environment.from_string(template).render(event=context, detected_at=detected_at)
+        rendered = _environment.from_string(template).render(
+            event=context, detected_at=detected_at, timezone=webhook.timezone
+        )
     except Exception as exc:
+        # Template expressions can raise Python exceptions outside Jinja's hierarchy.
         raise RenderError("webhook body could not be rendered") from exc
 
     headers = httpx.Headers(webhook.headers or {})

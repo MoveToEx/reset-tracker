@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -37,6 +38,63 @@ def test_load_defaults_and_resolve_database_path(config_path):
     assert config.providers == ("codex_reset",)
     assert config.database_path == config_path.parent / "state/tracker.sqlite3"
     assert config.webhooks[0].url.endswith("/SECRET")
+    assert config.webhooks[0].timezone == "UTC"
+
+
+@pytest.mark.parametrize("value", ['"Mars/Olympus"', '"../UTC"', '""', "8"])
+@pytest.mark.parametrize("global_setting", [True, False])
+def test_invalid_timezone_fails_startup(config_path, value, global_setting):
+    setting = f"timezone = {value}\n"
+    config_path.write_text(setting + BASE if global_setting else BASE + setting, encoding="utf-8")
+    with pytest.raises(ConfigError, match="timezone"):
+        load_config(config_path)
+
+
+def test_timezone_default_and_per_webhook_override_in_preview(config_path, monkeypatch, capsys):
+    monkeypatch.setenv("NOTIFICATION_ZONE", "Asia/Shanghai")
+    config_path.write_text(
+        'timezone = "${NOTIFICATION_ZONE}"\n'
+        + BASE
+        + """
+[[webhooks]]
+id = "second"
+url = "${WEBHOOK_URL}"
+preset = "custom"
+timezone = "America/New_York"
+body_format = "text"
+body_template = "{{ timezone }} {{ event.announced_at }} {{ detected_at }}"
+""",
+        encoding="utf-8",
+    )
+    args = ["--config", str(config_path), "preview", "--webhook"]
+    assert main([*args, "first"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["event"]["announced_at"] == "2026-01-01T20:00:00.000000+08:00"
+    assert payload["event"]["expected_at"] == "2026-01-02T20:00:00.000000+08:00"
+    assert payload["event"]["effective_at"] is None
+    assert payload["detected_at"] == payload["event"]["announced_at"]
+    assert main([*args, "second"]) == 0
+    assert capsys.readouterr().out.strip() == (
+        "America/New_York 2026-01-01T07:00:00.000000-05:00 2026-01-01T07:00:00.000000-05:00"
+    )
+
+
+def test_discord_timezone_follows_dst_at_each_instant():
+    webhook = WebhookConfig(
+        "east", "https://example.com", preset="discord", timezone="America/New_York"
+    )
+    event = replace(
+        sample_event(),
+        announced_at=datetime(2026, 3, 8, 6, 45, tzinfo=UTC),
+        expected_at=datetime(2026, 3, 8, 7, 15, tzinfo=UTC),
+    )
+    request = render_request(webhook, event, "2026-03-08T06:50:00Z")
+    embed = json.loads(request.body)["embeds"][0]
+    fields = {field["name"]: field["value"] for field in embed["fields"]}
+    assert embed["timestamp"] == "2026-03-08T01:45:00.000000-05:00"
+    assert fields["Announced at (America/New_York)"] == embed["timestamp"]
+    assert fields["Expected by (America/New_York)"] == "2026-03-08T03:15:00.000000-04:00"
+    assert fields["Forecast window"] == event.window_label
 
 
 def test_missing_environment_variable(config_path, monkeypatch):

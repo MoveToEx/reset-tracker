@@ -45,6 +45,7 @@ interval_seconds = 600
 confirmation_interval_seconds = 120
 request_timeout_seconds = 20
 confirmation_dedup_window_seconds = 1800
+timezone = "UTC"
 database_path = "/data/reset-tracker.sqlite3"
 user_agent = "reset-tracker/0.1.0 (+mailto:${CONTACT_EMAIL})"
 providers = ["codex_reset"]
@@ -53,6 +54,7 @@ providers = ["codex_reset"]
 id = "discord"
 url = "${DISCORD_WEBHOOK_URL}"
 preset = "discord"
+# timezone = "Asia/Shanghai"  # Optional override for this webhook
 ```
 
 Relative database and template paths resolve from the configuration file's directory.
@@ -66,10 +68,29 @@ The required User-Agent identifies your project/version and a contact URL or ema
 post identity and explicit reset-ID/effect-time matching.
 
 Environment references use `${NAME}`. They are expanded in URLs, headers, the
-User-Agent, database path, and template file paths. An undefined reference fails
+User-Agent, database path, timezones, and template file paths. An undefined reference fails
 startup. Template bodies themselves are not expanded as environment strings.
 The local CLI reads the process environment; Docker Compose loads `.env` into the
 container. The application does not load dotenv files itself.
+
+### Webhook timezones
+
+Set `timezone = "Asia/Shanghai"` before the first `[[webhooks]]` table to change
+all notifications. Set `timezone` inside a webhook table to override that endpoint.
+Use an IANA timezone name such as `America/New_York`. Invalid names fail validation.
+Restart the service after editing the file.
+
+Both presets, custom templates and CLI previews use the configured zone for
+`event.announced_at`, `event.expected_at`, `event.effective_at` and `detected_at`.
+UTC is the default and keeps the `Z` suffix. Other zones use each instant's
+numeric offset, including daylight saving changes. For example, the same instant
+can appear as `2026-01-01T18:00:00.000000Z` or `2026-01-02T02:00:00.000000+08:00`.
+Discord includes an explicit announcement field for non-UTC zones so the chosen
+time is visible alongside the embed timestamp. Source text, including times
+written in the summary or forecast window label, stays verbatim.
+
+Stored timestamps and logs stay in UTC. Pending deliveries use the current
+timezone when rendered, including after a restart.
 
 ### Built-in presets
 
@@ -81,11 +102,11 @@ container. The application does not load dotenv files itself.
 Each event exposes `id`, `announced_at`, `summary`, `url`, `provider`, `source_url`,
 and `kind`. Events have `kind = "forecast"`, `"confirmed"`, or `"banked"`. Existing cached events
 without a kind are restored as `"confirmed"` so pending notifications retain their meaning.
-Timestamps are UTC ISO 8601 strings. `url` links to the original announcement;
+Timestamps are ISO 8601 strings in the webhook's timezone. `url` links to the original announcement;
 banked observations without a post URL link to the tracker's banked-reset page.
 `source_url` identifies the tracker supplying the data.
 `announced_at` is the official signal post's timestamp. `expected_at` is the
-announced target time or window end, when supplied, as a UTC ISO 8601 string.
+announced target time or window end, when supplied.
 `window_label` preserves the tracker's human-readable window.
 For confirmations, `effective_at` is the timeline's `effective_at`, falling back to
 `observed_at` when supplied. It is otherwise `null`; `announced_at` always retains
@@ -153,7 +174,8 @@ Every JSON template renders the complete request body as a **JSON object**.
 Nested objects and arrays retain their types, allowing rich payloads such as
 Discord embeds, fields, and components. The renderer parses and validates the
 result before sending; a top-level array or scalar is rejected.
-Templates receive only `event` and `detected_at`, with standard Jinja filters
+Templates receive `event`, `detected_at` and the resolved timezone name as
+`timezone` (for example, `{{ timezone | tojson }}`), with standard Jinja filters
 and strict undefined-variable handling. The `limit_utf16(n)` filter bounds text
 to `n` UTF-16 units, including emoji, for Discord character limits.
 Startup validation renders a sample payload; failures specific to real data pause

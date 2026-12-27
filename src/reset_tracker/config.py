@@ -4,6 +4,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .diagnostics import remember_secret, remember_webhook
 from .models import http_url, sample_event
@@ -64,7 +65,16 @@ def _headers(headers: object) -> dict[str, str]:
     return expanded_headers
 
 
-def _webhook(entry: object, directory: Path) -> WebhookConfig:
+def _timezone(value: object) -> str:
+    name = _expand(_string(value, "timezone"))
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise ConfigError("timezone must be a valid IANA name such as Asia/Shanghai") from exc
+    return name
+
+
+def _webhook(entry: object, directory: Path, default_timezone: str) -> WebhookConfig:
     if not isinstance(entry, dict):
         raise ConfigError("each webhook must be a TOML table")
     _keys(
@@ -78,6 +88,7 @@ def _webhook(entry: object, directory: Path) -> WebhookConfig:
             "body_format",
             "body_template",
             "template_file",
+            "timezone",
         },
         "webhook",
     )
@@ -118,6 +129,7 @@ def _webhook(entry: object, directory: Path) -> WebhookConfig:
         headers=expanded_headers,
         body_format=body_format,
         body_template=template,
+        timezone=_timezone(entry["timezone"]) if "timezone" in entry else default_timezone,
     )
     remember_webhook(webhook.url, webhook.headers)
     try:
@@ -142,6 +154,7 @@ def load_config(path: str | Path) -> Settings:
                 "confirmation_interval_seconds",
                 "request_timeout_seconds",
                 "confirmation_dedup_window_seconds",
+                "timezone",
                 "webhooks",
             },
             "configuration",
@@ -186,12 +199,13 @@ def load_config(path: str | Path) -> Settings:
         )
         if not database.is_absolute():
             database = path.parent / database
+        default_timezone = _timezone(data.get("timezone", WebhookConfig.timezone))
         entries = data.get("webhooks")
         if not isinstance(entries, list) or not entries:
             raise ConfigError("configure at least one webhook")
         webhooks = []
         for entry in entries:
-            webhook = _webhook(entry, path.parent)
+            webhook = _webhook(entry, path.parent, default_timezone)
             if any(existing.id == webhook.id for existing in webhooks):
                 raise ConfigError("webhook IDs must be unique")
             webhooks.append(webhook)
