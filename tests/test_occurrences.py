@@ -177,6 +177,32 @@ def test_reset_id_is_authoritative_over_effect_time_corrections(tmp_path, post):
         assert count(store, "reset_occurrences") == 1
 
 
+def test_later_evidence_survives_restart_without_moving_the_anchor(tmp_path, post):
+    path = tmp_path / "state.sqlite3"
+    effect = BASE + timedelta(seconds=30)
+    with Store(path) as store:
+        assert record(store, [post(1)]) == 1
+        original = drain(store)[0].event
+        evidence = post(
+            2,
+            seconds=60,
+            reset_id="upstream",
+            effective_at=effect,
+            effective_at_source="effective_at",
+        )
+        assert record(store, [evidence]) == 0
+    with Store(path, confirmation_dedup_window_seconds=0) as store:
+        assert record(store, [post(3, seconds=3600, reset_id="upstream")]) == 0
+        assert (
+            record(store, [post(4, effective_at=effect, effective_at_source="effective_at")]) == 0
+        )
+        assert store.latest_confirmed_at() == BASE
+        assert count(store, "reset_sources") == 4
+        row = store.connection.execute("SELECT * FROM reset_occurrences").fetchone()
+        assert row["id"] == original.occurrence_id
+        assert row["representative_identity"] == original.identity
+
+
 def test_unrelated_providers_reusing_an_id_are_not_an_exact_match(tmp_path, post):
     with Store(tmp_path / "state.sqlite3") as store:
         record(store, [])

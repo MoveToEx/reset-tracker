@@ -379,6 +379,38 @@ def test_render_failure_is_retained_and_pauses(make_settings, make_event):
         assert store.heads(["first"]) == []
 
 
+def test_template_arithmetic_error_pauses_only_affected_endpoint(make_settings, make_event):
+    settings = make_settings(
+        webhooks=(
+            WebhookConfig(
+                "broken",
+                "https://hooks.example.com/broken",
+                preset="custom",
+                body_template='{"inverse": {{ 1 / event.probability }}}',
+            ),
+            WebhookConfig("healthy", "https://hooks.example.com/healthy"),
+        )
+    )
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.path)
+        return httpx.Response(204)
+
+    with (
+        Store(settings.database_path) as store,
+        httpx.Client(transport=httpx.MockTransport(handle)) as client,
+    ):
+        store.record_snapshot([make_event(probability=0)], ["broken", "healthy"], 1000)
+        tracker = Tracker(settings, store, client, clock=Clock())
+        assert tracker.dispatch_due() == (2, 1)
+        assert sent == ["/healthy"]
+        assert store.pending_count(["healthy"]) == 0
+        assert store.pending_count(["broken"]) == 1
+        assert store.heads(["broken"]) == []
+        assert store.retry_failed(["broken"], 1100) == 1
+
+
 def test_network_errors_do_not_log_credentials(make_settings, make_event, caplog, monkeypatch):
     import logging
 

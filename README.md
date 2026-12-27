@@ -382,6 +382,32 @@ delivery retry, and endpoint pause behavior remain the same.
 Payload preview prints the rendered body, so template authors should keep secrets
 in headers rather than message bodies.
 
+## Architecture
+
+The domain and application code run with the Python standard library alone.
+Dependencies point inward. The CLI owns the lifetime of the HTTP client and
+database, and [service.py](src/reset_tracker/service.py) wires them into the
+application through the existing `Tracker` entry point.
+
+| Responsibility | Where to make changes |
+| --- | --- |
+| Event identity, occurrence matching, banked progression and notification selection | [models.py](src/reset_tracker/models.py) and [discovery.py](src/reset_tracker/discovery.py) |
+| Provider fallback, retry policy and independent poll schedules | [polling.py](src/reset_tracker/application/polling.py), [delivery.py](src/reset_tracker/application/delivery.py) and [runner.py](src/reset_tracker/application/runner.py) |
+| Interfaces for sources, storage, queued messages and senders | [application/ports.py](src/reset_tracker/application/ports.py) |
+| Provider payload parsing, HTTP failures and webhook rendering | [providers.py](src/reset_tracker/providers.py), [gateways.py](src/reset_tracker/gateways.py) and [templates.py](src/reset_tracker/templates.py) |
+| SQLite transactions, queries and upgrades | [storage.py](src/reset_tracker/storage.py) and [schema.py](src/reset_tracker/schema.py) |
+
+A source returns one snapshot per supported event kind, including empty ones.
+The poller passes those snapshots to `record_snapshots` together. Inside that
+transaction, the store loads prior evidence, applies the domain rules, and saves
+events, watermarks and queued alerts. The dispatcher sends only committed queue
+entries. Its sender resolves the current webhook settings and translates transport
+and rendering failures into retry or pause outcomes.
+
+Use [the application tests](tests/test_application.py) for examples of exercising
+these rules with a fake clock and in-memory substitutes. Keep database rollback,
+restart and HTTP behavior covered by the integration tests and smoke script.
+
 ## Local use and development
 
 ```sh

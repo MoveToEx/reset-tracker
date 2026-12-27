@@ -8,26 +8,11 @@ from pathlib import Path
 from .diagnostics import remember_secret, remember_webhook
 from .models import http_url, sample_event
 from .providers import PROVIDERS
-
-PRESETS = {
-    "generic_json": "Normalized event and detection timestamp as JSON",
-    "discord": "Discord rich embed with source attribution and mentions disabled",
-}
+from .templates import PRESETS, RenderError, WebhookConfig, render_request
 
 
 class ConfigError(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class WebhookConfig:
-    id: str
-    url: str
-    preset: str = "generic_json"
-    method: str = "POST"
-    headers: dict[str, str] | None = None
-    body_format: str = "json"
-    body_template: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,9 +50,84 @@ def _keys(value: dict, allowed: set[str], context: str) -> None:
         raise ConfigError(f"unknown field in {context}")
 
 
-def load_config(path: str | Path) -> Settings:
-    from .templates import RenderError, render_request
+def _headers(headers: object) -> dict[str, str]:
+    if not isinstance(headers, dict):
+        raise ConfigError("webhook.headers must be a string table")
+    expanded_headers = {}
+    for key, value in headers.items():
+        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
+            raise ConfigError("invalid webhook header name")
+        value = _expand(_string(value, "webhook header"))
+        if any(ord(char) < 32 or ord(char) > 126 for char in value):
+            raise ConfigError("webhook header must contain printable ASCII")
+        expanded_headers[key] = value
+    return expanded_headers
 
+
+def _webhook(entry: object, directory: Path) -> WebhookConfig:
+    if not isinstance(entry, dict):
+        raise ConfigError("each webhook must be a TOML table")
+    _keys(
+        entry,
+        {
+            "id",
+            "url",
+            "preset",
+            "method",
+            "headers",
+            "body_format",
+            "body_template",
+            "template_file",
+        },
+        "webhook",
+    )
+    webhook_id = _string(entry.get("id"), "webhook.id")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", webhook_id):
+        raise ConfigError("webhook.id must use 1-100 letters, digits, underscores or hyphens")
+    try:
+        url = http_url(_expand(_string(entry.get("url"), "webhook.url")))
+    except ValueError as exc:
+        raise ConfigError(f"invalid URL for webhook {webhook_id}") from exc
+    preset = entry.get("preset", "generic_json")
+    if not isinstance(preset, str) or preset not in {*PRESETS, "custom"}:
+        raise ConfigError("webhook preset must be generic_json, discord or custom")
+    method = _string(entry.get("method", "POST"), "webhook.method").upper()
+    if not re.fullmatch(r"[A-Z]+", method) or (preset == "discord" and method != "POST"):
+        raise ConfigError("invalid webhook method (Discord requires POST)")
+    headers = entry.get("headers", {})
+    expanded_headers = _headers(headers)
+    body_format = entry.get("body_format", "json")
+    if body_format not in ("json", "text") or (preset != "custom" and body_format != "json"):
+        raise ConfigError("body_format must be json or text; presets require json")
+    template = entry.get("body_template")
+    template_file = entry.get("template_file")
+    if template is not None and template_file is not None:
+        raise ConfigError("choose exactly one body_template/template_file")
+    if template_file is not None:
+        template_path = Path(_expand(_string(template_file, "template_file")))
+        template = (directory / template_path).read_text(encoding="utf-8")
+    elif template is not None:
+        template = _string(template, "body_template")
+    elif preset == "custom":
+        raise ConfigError("custom webhook requires a body_template/template_file")
+    webhook = WebhookConfig(
+        id=webhook_id,
+        url=url,
+        preset=preset,
+        method=method,
+        headers=expanded_headers,
+        body_format=body_format,
+        body_template=template,
+    )
+    remember_webhook(webhook.url, webhook.headers)
+    try:
+        render_request(webhook, sample_event(), "2026-01-01T12:00:00.000000Z")
+    except RenderError as exc:
+        raise ConfigError(f"invalid template for webhook {webhook_id}") from exc
+    return webhook
+
+
+def load_config(path: str | Path) -> Settings:
     path = Path(path).resolve()
     try:
         with path.open("rb") as config_file:
@@ -95,19 +155,23 @@ def load_config(path: str | Path) -> Settings:
             raise ConfigError(
                 "user_agent must identify project/version and a (+URL or +mailto:email)"
             )
-        interval = data.get("interval_seconds", 600)
+        interval = data.get("interval_seconds", Settings.interval_seconds)
         if type(interval) is not int or interval < 60:
             raise ConfigError("interval_seconds must be an integer of at least 60")
-        confirmation_interval = data.get("confirmation_interval_seconds", 120)
+        confirmation_interval = data.get(
+            "confirmation_interval_seconds", Settings.confirmation_interval_seconds
+        )
         if type(confirmation_interval) is not int or confirmation_interval < 60:
             raise ConfigError("confirmation_interval_seconds must be an integer of at least 60")
-        timeout = data.get("request_timeout_seconds", 20)
+        timeout = data.get("request_timeout_seconds", Settings.request_timeout_seconds)
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ConfigError("request_timeout_seconds must be a positive finite number")
-        dedup_window = data.get("confirmation_dedup_window_seconds", 1800)
+        dedup_window = data.get(
+            "confirmation_dedup_window_seconds", Settings.confirmation_dedup_window_seconds
+        )
         if type(dedup_window) is not int or dedup_window < 0:
             raise ConfigError("confirmation_dedup_window_seconds must be a nonnegative integer")
-        providers = data.get("providers", ["codex_reset"])
+        providers = data.get("providers", list(Settings.providers))
         if (
             not isinstance(providers, list)
             or not providers
@@ -127,80 +191,9 @@ def load_config(path: str | Path) -> Settings:
             raise ConfigError("configure at least one webhook")
         webhooks = []
         for entry in entries:
-            if not isinstance(entry, dict):
-                raise ConfigError("each webhook must be a TOML table")
-            _keys(
-                entry,
-                {
-                    "id",
-                    "url",
-                    "preset",
-                    "method",
-                    "headers",
-                    "body_format",
-                    "body_template",
-                    "template_file",
-                },
-                "webhook",
-            )
-            webhook_id = _string(entry.get("id"), "webhook.id")
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", webhook_id):
-                raise ConfigError(
-                    "webhook.id must use 1-100 letters, digits, underscores or hyphens"
-                )
-            if any(webhook.id == webhook_id for webhook in webhooks):
+            webhook = _webhook(entry, path.parent)
+            if any(existing.id == webhook.id for existing in webhooks):
                 raise ConfigError("webhook IDs must be unique")
-            try:
-                url = http_url(_expand(_string(entry.get("url"), "webhook.url")))
-            except ValueError as exc:
-                raise ConfigError(f"invalid URL for webhook {webhook_id}") from exc
-            preset = entry.get("preset", "generic_json")
-            if not isinstance(preset, str) or preset not in {*PRESETS, "custom"}:
-                raise ConfigError("webhook preset must be generic_json, discord or custom")
-            method = _string(entry.get("method", "POST"), "webhook.method").upper()
-            if not re.fullmatch(r"[A-Z]+", method) or (preset == "discord" and method != "POST"):
-                raise ConfigError("invalid webhook method (Discord requires POST)")
-            headers = entry.get("headers", {})
-            if not isinstance(headers, dict):
-                raise ConfigError("webhook.headers must be a string table")
-            expanded_headers = {}
-            for key, value in headers.items():
-                if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
-                    raise ConfigError("invalid webhook header name")
-                value = _expand(_string(value, "webhook header"))
-                if any(ord(char) < 32 or ord(char) > 126 for char in value):
-                    raise ConfigError("webhook header must contain printable ASCII")
-                expanded_headers[key] = value
-            body_format = entry.get("body_format", "json")
-            if body_format not in ("json", "text") or (
-                preset != "custom" and body_format != "json"
-            ):
-                raise ConfigError("body_format must be json or text; presets require json")
-            template = entry.get("body_template")
-            template_file = entry.get("template_file")
-            if template is not None and template_file is not None:
-                raise ConfigError("choose exactly one body_template/template_file")
-            if template_file is not None:
-                template_path = Path(_expand(_string(template_file, "template_file")))
-                template = (path.parent / template_path).read_text(encoding="utf-8")
-            elif template is not None:
-                template = _string(template, "body_template")
-            elif preset == "custom":
-                raise ConfigError("custom webhook requires a body_template/template_file")
-            webhook = WebhookConfig(
-                id=webhook_id,
-                url=url,
-                preset=preset,
-                method=method,
-                headers=expanded_headers,
-                body_format=body_format,
-                body_template=template,
-            )
-            remember_webhook(webhook.url, webhook.headers)
-            try:
-                render_request(webhook, sample_event(), "2026-01-01T12:00:00.000000Z")
-            except RenderError as exc:
-                raise ConfigError(f"invalid template for webhook {webhook_id}") from exc
             webhooks.append(webhook)
         return Settings(
             user_agent=user_agent,

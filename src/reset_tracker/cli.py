@@ -10,12 +10,12 @@ from collections.abc import Sequence
 
 import httpx
 
-from .config import PRESETS, ConfigError, load_config
+from .config import ConfigError, Settings, load_config
 from .diagnostics import log_exception, reset_redaction
 from .models import sample_event
 from .service import Tracker
 from .storage import Store
-from .templates import render_request
+from .templates import PRESETS, render_request
 
 
 class UTCFormatter(logging.Formatter):
@@ -37,6 +37,72 @@ def _logging() -> None:
     logging.getLogger("httpcore").setLevel(logging.CRITICAL)
 
 
+def _preview(settings: Settings, webhook_id: str) -> None:
+    webhook = next((item for item in settings.webhooks if item.id == webhook_id), None)
+    if webhook is None:
+        raise ConfigError("unknown webhook ID")
+    request = render_request(webhook, sample_event(), "2026-01-01T12:00:00.000000Z")
+    # Preview intentionally excludes URLs and headers, which may contain credentials.
+    body = request.body.decode("utf-8")
+    if webhook.body_format == "json":
+        body = json.dumps(json.loads(body), ensure_ascii=False, indent=2)
+    print(body)
+
+
+def _run(tracker: Tracker) -> None:
+    logger = logging.getLogger("reset_tracker")
+    stop = threading.Event()
+
+    def shutdown(signum: int, frame: object) -> None:
+        stop.set()
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, shutdown)
+    logger.info(
+        "service outcome=started forecast_interval=%s confirmation_interval=%s",
+        tracker.forecast_interval,
+        tracker.confirmation_interval,
+    )
+    tracker.run(stop)
+    logger.info("service outcome=stopped")
+
+
+def _execute(args: argparse.Namespace) -> int:
+    if args.command == "presets":
+        for name, description in PRESETS.items():
+            print(f"{name}: {description}")
+        return 0
+    settings = load_config(args.config)
+    if args.command == "validate":
+        print("Configuration and sample payloads are valid.")
+        return 0
+    if args.command == "preview":
+        _preview(settings, args.webhook)
+        return 0
+    with Store(
+        settings.database_path,
+        confirmation_dedup_window_seconds=settings.confirmation_dedup_window_seconds,
+    ) as store:
+        if args.command == "retry-failed":
+            ids = [item.id for item in settings.webhooks]
+            if args.webhook:
+                if args.webhook not in ids:
+                    raise ConfigError("unknown webhook ID")
+                ids = [args.webhook]
+            print(f"Resumed {store.retry_failed(ids, time.time())} endpoint(s).")
+            return 0
+        with httpx.Client(
+            timeout=settings.request_timeout_seconds,
+            headers={"User-Agent": settings.user_agent},
+            follow_redirects=False,
+        ) as client:
+            tracker = Tracker(settings, store, client)
+            if args.command == "once":
+                return 0 if tracker.once() else 1
+            _run(tracker)
+            return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Detect Codex resets and deliver webhook alerts")
     parser.add_argument("--config", default="config.toml", help="TOML configuration path")
@@ -49,62 +115,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     retry.add_argument("--webhook", help="Only resume this configured webhook ID")
     args = parser.parse_args(argv)
     _logging()
-    logger = logging.getLogger("reset_tracker")
     try:
-        if args.command == "presets":
-            for name, description in PRESETS.items():
-                print(f"{name}: {description}")
-            return 0
-        settings = load_config(args.config)
-        if args.command == "validate":
-            print("Configuration and sample payloads are valid.")
-            return 0
-        if args.command == "preview":
-            webhook = next((item for item in settings.webhooks if item.id == args.webhook), None)
-            if webhook is None:
-                raise ConfigError("unknown webhook ID")
-            request = render_request(webhook, sample_event(), "2026-01-01T12:00:00.000000Z")
-            # Preview intentionally excludes URLs and headers, which may contain credentials.
-            body = request.body.decode("utf-8")
-            if webhook.body_format == "json":
-                body = json.dumps(json.loads(body), ensure_ascii=False, indent=2)
-            print(body)
-            return 0
-        with Store(
-            settings.database_path,
-            confirmation_dedup_window_seconds=settings.confirmation_dedup_window_seconds,
-        ) as store:
-            if args.command == "retry-failed":
-                ids = [item.id for item in settings.webhooks]
-                if args.webhook:
-                    if args.webhook not in ids:
-                        raise ConfigError("unknown webhook ID")
-                    ids = [args.webhook]
-                print(f"Resumed {store.retry_failed(ids, time.time())} endpoint(s).")
-                return 0
-            with httpx.Client(
-                timeout=settings.request_timeout_seconds,
-                headers={"User-Agent": settings.user_agent},
-                follow_redirects=False,
-            ) as client:
-                tracker = Tracker(settings, store, client)
-                if args.command == "once":
-                    return 0 if tracker.once() else 1
-                stop = threading.Event()
-
-                def shutdown(signum: int, frame: object) -> None:
-                    stop.set()
-
-                for signum in (signal.SIGINT, signal.SIGTERM):
-                    signal.signal(signum, shutdown)
-                logger.info(
-                    "service outcome=started forecast_interval=%s confirmation_interval=%s",
-                    settings.interval_seconds,
-                    settings.confirmation_interval_seconds,
-                )
-                tracker.run(stop)
-                logger.info("service outcome=stopped")
-                return 0
+        return _execute(args)
     except ConfigError as exc:
         log_exception(logging.ERROR, "configuration error: %s", exc)
         return 2

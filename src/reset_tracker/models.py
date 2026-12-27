@@ -53,6 +53,15 @@ class ResetEvent:
     banked_source: str | None = None
 
     @property
+    def banked_rank(self) -> int:
+        return BANKED_STATES.index(self.banked_state or "unknown")
+
+    @property
+    def explicit_effect(self) -> datetime | None:
+        """An observation timestamp alone is not evidence of an exact match."""
+        return self.effective_at if self.effective_at_source == "effective_at" else None
+
+    @property
     def identity(self) -> str:
         """Identify posts by URL, and banked reports by tracker, event ID, and state."""
         parts = urlsplit(self.source_url if self.kind == "banked" else self.url)
@@ -67,6 +76,11 @@ class ResetEvent:
         # A source post may produce both a forecast and a later confirmation.
         # Keep both distinct from legacy commitment-only notifications as well.
         return f"{self.kind}:{identity}" if self.kind in {"forecast", "confirmed"} else identity
+
+    @property
+    def banked_identities(self) -> dict[str, str]:
+        stem = self.identity.rsplit(":", 1)[0]
+        return {state: f"{stem}:{state}" for state in BANKED_STATES}
 
     @property
     def recorded_at(self) -> datetime:

@@ -2,16 +2,28 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import httpx
-from jinja2 import StrictUndefined, TemplateError
+from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
 from .models import ResetEvent
 
-if TYPE_CHECKING:
-    from .config import WebhookConfig
+PRESETS = {
+    "generic_json": "Normalized event and detection timestamp as JSON",
+    "discord": "Discord rich embed with source attribution and mentions disabled",
+}
+
+
+@dataclass(frozen=True)
+class WebhookConfig:
+    id: str
+    url: str
+    preset: str = "generic_json"
+    method: str = "POST"
+    headers: dict[str, str] | None = None
+    body_format: str = "json"
+    body_template: str | None = None
 
 
 class RenderError(Exception):
@@ -127,15 +139,20 @@ _environment.filters["limit_utf16"] = _limit
 
 
 def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) -> RenderedRequest:
-    headers = httpx.Headers(webhook.headers or {})
-    url = webhook.url
+    # Template expressions and filters can raise Python exceptions outside
+    # Jinja's hierarchy. Contain them at the template execution boundary.
+    context = event.to_dict()
     try:
         template = webhook.body_template
         if template is None:
             template = _BUILTIN_TEMPLATES.get(webhook.preset, "")
-        rendered = _environment.from_string(template).render(
-            event=event.to_dict(), detected_at=detected_at
-        )
+        rendered = _environment.from_string(template).render(event=context, detected_at=detected_at)
+    except Exception as exc:
+        raise RenderError("webhook body could not be rendered") from exc
+
+    headers = httpx.Headers(webhook.headers or {})
+    url = webhook.url
+    try:
         if webhook.body_format == "text":
             headers.setdefault("Content-Type", "text/plain; charset=utf-8")
             return RenderedRequest(webhook.method, url, dict(headers), rendered.encode("utf-8"))
@@ -148,5 +165,5 @@ def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) 
         headers.setdefault("Content-Type", "application/json")
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         return RenderedRequest(webhook.method, url, dict(headers), body)
-    except (TemplateError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
         raise RenderError("webhook body could not be rendered") from exc

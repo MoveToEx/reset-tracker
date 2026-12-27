@@ -60,9 +60,7 @@ class CodexResetProvider:
             if item["group"] != "reset" or item.get("announcement_state") != "announced":
                 continue
             if (
-                item.get("banked_grant") is True
-                or item.get("reset_kind") == "banked"
-                or item.get("banked_state") is not None
+                _is_banked(item)
                 or item.get("preview") is True
                 or item.get("scope", "global") != "global"
             ):
@@ -103,11 +101,7 @@ class CodexResetProvider:
         now = now if now is not None else datetime.now(UTC)
         events = {}
         for item in _timeline_items(payload):
-            if not (
-                item.get("reset_kind") == "banked"
-                or item.get("banked_grant") is True
-                or item.get("banked_state") is not None
-            ):
+            if not _is_banked(item):
                 continue
             state = item.get("banked_state")
             if state is None:
@@ -144,9 +138,7 @@ class CodexResetProvider:
                 scope=scope,
             )
             previous = events.get(event.id)
-            if previous is None or BANKED_STATES.index(state) > BANKED_STATES.index(
-                previous.banked_state
-            ):
+            if previous is None or event.banked_rank > previous.banked_rank:
                 events[event.id] = event
         return list(events.values())
 
@@ -209,6 +201,14 @@ class CodexResetProvider:
                 expected_at=target or end,
             )
         ]
+
+
+def _is_banked(item: dict) -> bool:
+    return (
+        item.get("reset_kind") == "banked"
+        or item.get("banked_grant") is True
+        or item.get("banked_state") is not None
+    )
 
 
 def _timeline_items(payload: object) -> list[dict]:
