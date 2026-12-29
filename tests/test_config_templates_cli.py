@@ -38,20 +38,9 @@ def test_load_defaults_and_resolve_database_path(config_path):
     assert config.providers == ("codex_reset",)
     assert config.database_path == config_path.parent / "state/tracker.sqlite3"
     assert config.webhooks[0].url.endswith("/SECRET")
-    assert config.webhooks[0].timezone == "UTC"
 
 
-@pytest.mark.parametrize("value", ['"Mars/Olympus"', '"../UTC"', '""', "8"])
-@pytest.mark.parametrize("global_setting", [True, False])
-def test_invalid_timezone_fails_startup(config_path, value, global_setting):
-    setting = f"timezone = {value}\n"
-    config_path.write_text(setting + BASE if global_setting else BASE + setting, encoding="utf-8")
-    with pytest.raises(ConfigError, match="timezone"):
-        load_config(config_path)
-
-
-def test_timezone_default_and_per_webhook_override_in_preview(config_path, monkeypatch, capsys):
-    monkeypatch.setenv("NOTIFICATION_ZONE", "Asia/Shanghai")
+def test_legacy_timezone_settings_are_ignored_in_preview(config_path, capsys):
     config_path.write_text(
         'timezone = "${NOTIFICATION_ZONE}"\n'
         + BASE
@@ -69,20 +58,18 @@ body_template = "{{ timezone }} {{ event.announced_at }} {{ detected_at }}"
     args = ["--config", str(config_path), "preview", "--webhook"]
     assert main([*args, "first"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["event"]["announced_at"] == "2026-01-01T20:00:00.000000+08:00"
-    assert payload["event"]["expected_at"] == "2026-01-02T20:00:00.000000+08:00"
+    assert payload["event"]["announced_at"] == "2026-01-01T12:00:00.000000Z"
+    assert payload["event"]["expected_at"] == "2026-01-02T12:00:00.000000Z"
     assert payload["event"]["effective_at"] is None
     assert payload["detected_at"] == payload["event"]["announced_at"]
     assert main([*args, "second"]) == 0
     assert capsys.readouterr().out.strip() == (
-        "America/New_York 2026-01-01T07:00:00.000000-05:00 2026-01-01T07:00:00.000000-05:00"
+        "UTC 2026-01-01T12:00:00.000000Z 2026-01-01T12:00:00.000000Z"
     )
 
 
-def test_discord_timezone_follows_dst_at_each_instant():
-    webhook = WebhookConfig(
-        "east", "https://example.com", preset="discord", timezone="America/New_York"
-    )
+def test_discord_uses_unix_seconds_across_dst_boundary():
+    webhook = WebhookConfig("east", "https://example.com", preset="discord")
     event = replace(
         sample_event(),
         announced_at=datetime(2026, 3, 8, 6, 45, tzinfo=UTC),
@@ -91,9 +78,9 @@ def test_discord_timezone_follows_dst_at_each_instant():
     request = render_request(webhook, event, "2026-03-08T06:50:00Z")
     embed = json.loads(request.body)["embeds"][0]
     fields = {field["name"]: field["value"] for field in embed["fields"]}
-    assert embed["timestamp"] == "2026-03-08T01:45:00.000000-05:00"
-    assert fields["Announced at (America/New_York)"] == "2026-03-08 01:45:00"
-    assert fields["Expected by (America/New_York)"] == "2026-03-08 03:15:00"
+    assert "timestamp" not in embed
+    assert fields["Announced at"] == "<t:1772952300:f>"
+    assert fields["Expected by"] == "<t:1772954100:f>"
     assert fields["Forecast window"] == event.window_label
 
 
@@ -334,7 +321,7 @@ def test_discord_is_bounded_credited_and_preserves_query_parameters(summary):
     assert embed["title"] == "🔄 Codex reset forecast"
     assert len(embed["description"].encode("utf-16-le")) // 2 <= 4096
     assert embed["url"] == event.url
-    assert embed["timestamp"] == event.to_dict()["announced_at"]
+    assert "timestamp" not in embed
     fields = {field["name"]: field["value"] for field in embed["fields"]}
     assert fields["Announcement"] == event.url
     assert fields["Data"] == event.source_url
@@ -342,7 +329,7 @@ def test_discord_is_bounded_credited_and_preserves_query_parameters(summary):
     assert "24h cadence probability" not in fields
     assert "48h cadence probability" not in fields
     assert fields["Forecast window"] == event.window_label
-    assert fields["Expected by (UTC)"] == "2026-01-02 12:00:00"
+    assert fields["Expected by"] == "<t:1767355200:f>"
     assert all(len(value.encode("utf-16-le")) // 2 <= 1024 for value in fields.values())
     embed_text = (
         embed["title"]

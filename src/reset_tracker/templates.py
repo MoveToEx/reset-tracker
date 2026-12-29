@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 from jinja2 import StrictUndefined
@@ -26,7 +25,6 @@ class WebhookConfig:
     headers: dict[str, str] | None = None
     body_format: str = "json"
     body_template: str | None = None
-    timezone: str = "UTC"
 
 
 class RenderError(Exception):
@@ -56,7 +54,6 @@ _BUILTIN_TEMPLATES = {
       }.get(event.kind, "Codex reset " ~ event.kind) | tojson }},
       "url": {{ event.url | tojson }},
       "description": {{ event.summary | limit_utf16(4096) | tojson }},
-      "timestamp": {{ event.announced_at | tojson }},
       "color": 5793266,
       "fields": [
         {
@@ -66,13 +63,11 @@ _BUILTIN_TEMPLATES = {
         {
           "name": "Data",
           "value": {{ event.source_url | limit_utf16(250) | tojson }}
-        }
-        {% if timezone != "UTC" %},
+        },
         {
-          "name": {{ ("Announced at (" ~ timezone ~ ")") | tojson }},
-          "value": {{ event.announced_at | display_time | tojson }}
+          "name": "Announced at",
+          "value": {{ event.announced_at | discord_time | tojson }}
         }
-        {% endif %}
         {% if event.probability is not none %},
         {
           "name": "Signal probability",
@@ -88,14 +83,14 @@ _BUILTIN_TEMPLATES = {
         {% endif %}
         {% if event.expected_at is not none %},
         {
-          "name": {{ ("Expected by (" ~ timezone ~ ")") | tojson }},
-          "value": {{ event.expected_at | display_time | tojson }}
+          "name": "Expected by",
+          "value": {{ event.expected_at | discord_time | tojson }}
         }
         {% endif %}
         {% if event.effective_at is not none %},
         {
-          "name": {{ ("Reset effective at (" ~ timezone ~ ")") | tojson }},
-          "value": {{ event.effective_at | display_time | tojson }}
+          "name": "Reset effective at",
+          "value": {{ event.effective_at | discord_time | tojson }}
         }
         {% endif %}
         {% if event.banked_state is not none %},
@@ -131,27 +126,22 @@ def _limit(value: str, units: int) -> str:
 
 
 def _display_time(value: str) -> str:
-    """Keep the localized wall time for display in a timezone-labeled field."""
+    """Legacy plain-text filter for custom templates."""
     return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _discord_time(value: str) -> str:
+    return f"<t:{int(parse_timestamp(value).timestamp())}:f>"
+
+
+_environment.filters["discord_time"] = _discord_time
 _environment.filters["limit_utf16"] = _limit
 _environment.filters["display_time"] = _display_time
 
 
 def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) -> RenderedRequest:
-    # Localize only the template context. Queued payloads and watermarks stay in UTC.
     context = event.to_dict()
     try:
-        if webhook.timezone != "UTC":
-            zone = ZoneInfo(webhook.timezone)
-            for field in ("announced_at", "expected_at", "effective_at"):
-                value = getattr(event, field)
-                if value is not None:
-                    context[field] = value.astimezone(zone).isoformat(timespec="microseconds")
-            detected_at = (
-                parse_timestamp(detected_at).astimezone(zone).isoformat(timespec="microseconds")
-            )
         template = webhook.body_template
         if template is None:
             # Keep cadence estimates available to existing custom templates only.
@@ -159,7 +149,7 @@ def render_request(webhook: WebhookConfig, event: ResetEvent, detected_at: str) 
             context.pop("probability_48h", None)
             template = _BUILTIN_TEMPLATES.get(webhook.preset, "")
         rendered = _environment.from_string(template).render(
-            event=context, detected_at=detected_at, timezone=webhook.timezone
+            event=context, detected_at=detected_at, timezone="UTC"
         )
     except Exception as exc:
         # Template expressions can raise Python exceptions outside Jinja's hierarchy.

@@ -254,17 +254,15 @@ def test_banked_reset_does_not_suppress_forecast_or_advance_confirmed_watermark(
     assert [event["kind"] for event in sent] == ["forecast", "banked"]
 
 
-def test_banked_discord_shows_local_seconds_and_preserves_native_timestamp():
+def test_banked_discord_uses_whole_seconds_without_footer_timestamp():
     (event,) = parse(TIMELINE["events"][0])
     event = replace(event, announced_at=datetime(2026, 12, 27, 2, 18, 44, 987654, UTC))
-    webhook = WebhookConfig(
-        "test", "https://example.com", preset="discord", timezone="Asia/Shanghai"
-    )
+    webhook = WebhookConfig("test", "https://example.com", preset="discord")
     request = render_request(webhook, event, "2026-12-27T02:19:00Z")
     embed = json.loads(request.body)["embeds"][0]
     fields = {field["name"]: field["value"] for field in embed["fields"]}
-    assert fields["Announced at (Asia/Shanghai)"] == "2026-12-27 10:18:44"
-    assert embed["timestamp"] == "2026-12-27T10:18:44.987654+08:00"
+    assert fields["Announced at"] == "<t:1798337924:f>"
+    assert "timestamp" not in embed
 
 
 @pytest.mark.parametrize("state", BANKED_STATES)
@@ -288,5 +286,5 @@ def test_webhooks_report_banked_state_and_tracker_observation_source(state, pres
         assert fields["Reported by"] == "Tracker monitoring accounts"
         assert fields["Source"] == "https://codex-reset.com/banked-reset"
         assert "Signal probability" not in fields
-        assert "Reset effective at (UTC)" not in fields
+        assert "Reset effective at" not in fields
         assert payload["allowed_mentions"] == {"parse": []}

@@ -25,9 +25,7 @@ def test_ordered_fallback_stops_on_valid_empty(make_settings):
     assert calls == ["broken", "empty"]
 
 
-def test_pending_confirmation_uses_current_timezones_while_storage_stays_utc(
-    make_settings, make_event
-):
+def test_pending_confirmation_uses_discord_tags_and_utc_json(make_settings, make_event):
     settings = make_settings()
     instant = datetime(2026, 1, 2, 19, 15, tzinfo=UTC)
     event = make_event(kind="confirmed", effective_at=instant, expected_at=None)
@@ -38,10 +36,8 @@ def test_pending_confirmation_uses_current_timezones_while_storage_stays_utc(
     settings = replace(
         settings,
         webhooks=(
-            WebhookConfig(
-                "first", "https://example.com/discord", preset="discord", timezone="Asia/Shanghai"
-            ),
-            WebhookConfig("second", "https://example.com/json", timezone="Asia/Kathmandu"),
+            WebhookConfig("first", "https://example.com/discord", preset="discord"),
+            WebhookConfig("second", "https://example.com/json"),
         ),
     )
     sent = {}
@@ -67,8 +63,8 @@ def test_pending_confirmation_uses_current_timezones_while_storage_stays_utc(
         saved = store.connection.execute("SELECT payload FROM events").fetchone()[0]
         assert json.loads(saved)["effective_at"] == "2026-01-02T19:15:00.000000Z"
     fields = {field["name"]: field["value"] for field in sent["/discord"]["embeds"][0]["fields"]}
-    assert fields["Reset effective at (Asia/Shanghai)"] == "2026-01-03 03:15:00"
-    assert sent["/json"]["event"]["effective_at"] == "2026-01-03T01:00:00.000000+05:45"
+    assert fields["Reset effective at"] == "<t:1767381300:f>"
+    assert sent["/json"]["event"]["effective_at"] == "2026-01-02T19:15:00.000000Z"
     assert sent["/json"]["detected_at"] == sent["/json"]["event"]["effective_at"]
 
 

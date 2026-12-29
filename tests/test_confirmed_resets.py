@@ -335,6 +335,7 @@ def test_confirmation_webhooks_label_actual_reset_and_include_effect_time(preset
         assert embed["title"] == "✅ Codex reset confirmed"
         assert embed["description"] == event.summary
         fields = {f["name"]: f["value"] for f in embed["fields"]}
-        assert fields["Reset effective at (UTC)"] == "2026-01-02 12:00:00"
+        assert fields["Reset effective at"] == "<t:1767355200:f>"
+        assert "timestamp" not in embed
         assert not any("probability" in name.lower() for name in fields)
         assert payload["allowed_mentions"] == {"parse": []}
