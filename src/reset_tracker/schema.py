@@ -51,6 +51,15 @@ CREATE TABLE IF NOT EXISTS deliveries (
     UNIQUE(event_identity, webhook_id)
 );
 CREATE INDEX IF NOT EXISTS pending_deliveries ON deliveries(webhook_id, status);
+CREATE TABLE IF NOT EXISTS forecast_messages (
+    delivery_id INTEGER PRIMARY KEY REFERENCES deliveries(id),
+    message_id TEXT,
+    channel_id TEXT,
+    guild_id TEXT,
+    published TEXT,
+    desired TEXT NOT NULL,
+    reminder_from TEXT
+);
 """
 
 
@@ -58,7 +67,7 @@ def initialize(
     connection: sqlite3.Connection, associate: Callable[[str, ResetEvent], object]
 ) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2):
+    if version not in (0, 1, 2, 3):
         raise sqlite3.DatabaseError("unsupported database version")
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA journal_mode = WAL")
@@ -73,7 +82,7 @@ def initialize(
             "ON deliveries(occurrence_id, webhook_id) "
             "WHERE occurrence_id IS NOT NULL AND superseded_by IS NULL"
         )
-        connection.execute("PRAGMA user_version = 2")
+        connection.execute("PRAGMA user_version = 3")
 
 
 def _migrate_occurrences(

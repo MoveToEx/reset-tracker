@@ -29,8 +29,17 @@ class Dispatcher:
             result = self.send(delivery)
             if result.error is None:
                 cooldown = self.clock() + result.delay if result.delay else 0
-                self.queue.delivered(delivery.id, endpoint, cooldown)
-                logger.info("endpoint=%s delivery=%s outcome=delivered", endpoint, delivery.id)
+                if result.message or result.missing:
+                    self.queue.advance(delivery, result, cooldown)
+                else:
+                    self.queue.delivered(delivery.id, endpoint, cooldown)
+                logger.info(
+                    "endpoint=%s delivery=%s outcome=%s action=%s",
+                    endpoint,
+                    delivery.id,
+                    "schedule_replacement" if result.missing else "delivered",
+                    delivery.action,
+                )
                 continue
 
             failed += 1
@@ -39,11 +48,12 @@ class Dispatcher:
                 retry_at = self.clock() + retry_delay(delivery.attempts, result.delay)
             self.queue.failed(delivery.id, endpoint, result.error, retry_at)
             logger.warning(
-                "endpoint=%s delivery=%s outcome=%s reason=%s",
+                "endpoint=%s delivery=%s outcome=%s reason=%s action=%s",
                 endpoint,
                 delivery.id,
                 "retry" if result.retryable else "paused",
                 result.error,
+                delivery.action,
             )
         return attempted, failed
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import TracebackType
 from uuid import uuid4
 
-from .application.ports import PendingDelivery, Snapshots
+from .application.ports import MessageRef, PendingDelivery, SendResult, Snapshots
 from .discovery import Discovery, Occurrence, match_occurrence, ordered_events, select_notifications
 from .models import ResetEvent, parse_timestamp, timestamp_text
 from .schema import initialize
@@ -29,6 +29,7 @@ def _occurrence(row: sqlite3.Row) -> Occurrence:
 class Store:
     def __init__(self, path: Path, *, confirmation_dedup_window_seconds: int = 1800):
         self.confirmation_dedup_window_seconds = confirmation_dedup_window_seconds
+        self.editable_webhooks: set[str] = set()
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(str(path), timeout=5)
         self.connection.row_factory = sqlite3.Row
@@ -144,7 +145,8 @@ class Store:
         prefix = f"{cache_namespace}:" if cache_namespace else ""
         watermark = self._metadata(prefix + "watermark")
         previous = parse_timestamp(watermark) if watermark else None
-        discoveries = [self._save_event(event) for event in ordered_events(events)]
+        ordered = ordered_events(events)
+        discoveries = [self._save_event(event) for event in ordered]
         alerts, latest = select_notifications(
             discoveries,
             initialized=self._metadata(prefix + "initialized") == "1",
@@ -152,6 +154,10 @@ class Store:
         )
         detected_at = timestamp_text(datetime.fromtimestamp(now, UTC))
         queued = 0
+        for event in ordered:
+            if event.kind == "forecast" and (previous is None or event.recorded_at >= previous):
+                for endpoint in self.editable_webhooks.intersection(webhook_ids):
+                    queued += self._revise_forecast(event, endpoint, now)
         for alert in alerts:
             for webhook_id in webhook_ids:
                 queued += self.connection.execute(
@@ -164,6 +170,35 @@ class Store:
             self._set_metadata(prefix + "watermark", timestamp_text(latest))
         self._set_metadata(prefix + "initialized", "1")
         return queued
+
+    def _revise_forecast(self, event: ResetEvent, endpoint: str, now: float) -> int:
+        row = self.connection.execute(
+            "SELECT d.id,d.status,e.payload,m.desired,m.message_id FROM deliveries d "
+            "JOIN events e ON e.identity=d.event_identity "
+            "LEFT JOIN forecast_messages m ON m.delivery_id=d.id "
+            "WHERE d.event_identity=? AND d.webhook_id=?",
+            (event.identity, endpoint),
+        ).fetchone()
+        if not row:
+            return 0
+        last = ResetEvent.from_dict(json.loads(row["desired"] or row["payload"]))
+        if not last.forecast_changed(event):
+            return 0
+        # Older installations have no Discord ID. Only replace on a window correction.
+        if row["status"] == "delivered" and not row["message_id"]:
+            if last.forecast_window == event.forecast_window:
+                return 0
+        self.connection.execute(
+            "INSERT INTO forecast_messages(delivery_id,desired) VALUES (?,?) "
+            "ON CONFLICT(delivery_id) DO UPDATE SET desired=excluded.desired",
+            (row["id"], json.dumps(event.to_dict())),
+        )
+        # Coalesce revisions without disturbing a retry or an outstanding reminder.
+        return self.connection.execute(
+            "UPDATE deliveries SET status='pending',attempts=0,next_attempt_at=? "
+            "WHERE id=? AND status='delivered'",
+            (now, row["id"]),
+        ).rowcount
 
     def _save_event(self, event: ResetEvent) -> Discovery:
         identity = event.identity
@@ -232,21 +267,31 @@ class Store:
             if endpoint is not None and endpoint["paused"]:
                 continue
             row = self.connection.execute(
-                "SELECT d.*, e.payload FROM deliveries d "
+                "SELECT d.*, e.payload,m.desired,m.published,m.reminder_from,"
+                "m.message_id,m.channel_id,m.guild_id FROM deliveries d "
                 "JOIN events e ON e.identity = d.event_identity "
+                "LEFT JOIN forecast_messages m ON m.delivery_id=d.id "
                 "WHERE d.webhook_id = ? AND d.status = 'pending' AND d.superseded_by IS NULL "
                 "ORDER BY e.announced_at, d.id LIMIT 1",
                 (webhook_id,),
             ).fetchone()
             if row is not None:
+                reminder = row["reminder_from"] is not None
+                payload = row["published"] if reminder else row["desired"] or row["payload"]
+                previous = row["reminder_from"] if reminder else row["published"]
                 result.append(
                     PendingDelivery(
                         id=row["id"],
                         webhook_id=webhook_id,
                         event=replace(
-                            ResetEvent.from_dict(json.loads(row["payload"])),
+                            ResetEvent.from_dict(json.loads(payload)),
                             occurrence_id=row["occurrence_id"],
                         ),
+                        message=MessageRef(row["message_id"], row["channel_id"], row["guild_id"])
+                        if row["message_id"]
+                        else None,
+                        previous=ResetEvent.from_dict(json.loads(previous)) if previous else None,
+                        reminder=reminder,
                         detected_at=row["detected_at"],
                         attempts=row["attempts"],
                         due_at=max(
@@ -256,8 +301,60 @@ class Store:
                 )
         return result
 
+    def advance(self, delivery: PendingDelivery, result: SendResult, cooldown: float) -> None:
+        """Checkpoint a Discord operation before attempting the next HTTP request."""
+        message = result.message
+        payload = json.dumps(delivery.event.to_dict())
+        with self.connection:
+            if result.missing:
+                self.connection.execute(
+                    "UPDATE forecast_messages SET message_id=NULL,channel_id=NULL,guild_id=NULL,"
+                    "published=NULL,reminder_from=NULL WHERE delivery_id=?",
+                    (delivery.id,),
+                )
+                pending = True
+            else:
+                assert message is not None
+                previous = delivery.previous
+                pending = delivery.window_changed
+                self.connection.execute(
+                    "INSERT INTO forecast_messages(delivery_id,message_id,channel_id,guild_id,"
+                    "published,desired,reminder_from) VALUES (?,?,?,?,?,?,?) "
+                    "ON CONFLICT(delivery_id) DO UPDATE SET message_id=excluded.message_id,"
+                    "channel_id=excluded.channel_id,guild_id=excluded.guild_id,"
+                    "published=excluded.published,reminder_from=excluded.reminder_from",
+                    (
+                        delivery.id,
+                        message.message_id,
+                        message.channel_id,
+                        message.guild_id,
+                        payload,
+                        payload,
+                        json.dumps(previous.to_dict()) if previous and pending else None,
+                    ),
+                )
+            self._finish_step(delivery.id, delivery.webhook_id, cooldown, pending)
+
+    def _finish_step(
+        self, delivery_id: int, webhook_id: str, cooldown: float, pending: bool
+    ) -> None:
+        self.connection.execute(
+            "UPDATE deliveries SET status=?, attempts=CASE WHEN ? THEN 0 ELSE attempts+1 END,"
+            "last_error=NULL,next_attempt_at=0 WHERE id=?",
+            ("pending" if pending else "delivered", pending, delivery_id),
+        )
+        self._endpoint(webhook_id, False, None, cooldown)
+
     def delivered(self, delivery_id: int, webhook_id: str, cooldown_until: float = 0) -> None:
         with self.connection:
+            reminder = self.connection.execute(
+                "UPDATE forecast_messages SET reminder_from=NULL WHERE delivery_id=? "
+                "AND reminder_from IS NOT NULL RETURNING desired,published",
+                (delivery_id,),
+            ).fetchone()
+            if reminder and reminder["desired"] != reminder["published"]:
+                self._finish_step(delivery_id, webhook_id, cooldown_until, True)
+                return
             self.connection.execute(
                 "UPDATE deliveries SET status = 'delivered', attempts = attempts + 1, "
                 "last_error = NULL WHERE id = ?",

@@ -32,6 +32,13 @@ class PollStore(Protocol):
 
 
 @dataclass(frozen=True)
+class MessageRef:
+    message_id: str
+    channel_id: str
+    guild_id: str | None = None
+
+
+@dataclass(frozen=True)
 class PendingDelivery:
     id: int
     webhook_id: str
@@ -39,9 +46,26 @@ class PendingDelivery:
     detected_at: str
     attempts: int
     due_at: float
+    message: MessageRef | None = None
+    previous: ResetEvent | None = None
+    reminder: bool = False
+
+    @property
+    def window_changed(self) -> bool:
+        return (
+            self.previous is not None
+            and self.previous.forecast_window != self.event.forecast_window
+        )
+
+    @property
+    def action(self) -> str:
+        if self.reminder and self.message:
+            return "reminder" if self.message.guild_id else "resolve_link"
+        return "edit" if self.message else "post"
 
 
 class DeliveryQueue(Protocol):
+    def advance(self, delivery: PendingDelivery, result: "SendResult", cooldown: float) -> None: ...
     def heads(self, webhook_ids: list[str]) -> list[PendingDelivery]: ...
     def pending_count(self, webhook_ids: list[str]) -> int: ...
     def delivered(self, delivery_id: int, webhook_id: str, cooldown_until: float = 0) -> None: ...
@@ -57,6 +81,8 @@ class SendResult:
     error: str | None = None
     retryable: bool = False
     delay: float = 0
+    message: MessageRef | None = None
+    missing: bool = False
 
 
 type Sender = Callable[[PendingDelivery], SendResult]

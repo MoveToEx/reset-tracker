@@ -78,6 +78,32 @@ effective times. Each reader sees a date and time in their own timezone and
 locale. There is no timestamp at the bottom of the embed. Text supplied by
 the tracker, such as the forecast window label, stays verbatim.
 
+### Discord forecast updates
+
+The Discord preset saves the message and channel IDs returned by Discord for
+each forecast and webhook. When the same announcement changes, the notifier
+edits its original message. Changes to the deadline or window label also send
+one short channel message showing the old and new values and linking to the
+edited forecast. This is a separate message with mentions disabled. Discord
+notification preferences determine who receives a push notification.
+If the response omits the server ID, the notifier looks it up using the same
+webhook token. No bot or extra credentials are needed.
+
+Summary and signal probability changes only edit the forecast. Cadence estimates
+alone trigger no action. Confirmations remain separate posts. Generic JSON and
+custom endpoints keep their original delivery behavior. A Discord body override
+also renders edits, so use editable fields such as `content` or `embeds`.
+The short change notice uses its own fixed format.
+
+SQLite schema version 3 tracks pending edits and reminders separately so a
+failed reminder can resume after restart without repeating the edit. Changes
+before an edit succeeds are combined into the latest forecast. If Discord
+reports a deleted message, the notifier posts the current forecast once as a
+replacement. For messages sent before this upgrade or accepted without a usable
+message ID, only a window or deadline change triggers a replacement. The old
+message cannot be edited automatically. Keep webhook IDs stable and unique
+to their destinations.
+
 Generic JSON and custom template inputs use UTC. Legacy `timezone` settings
 at the top level or inside a webhook are ignored and can be removed.
 

@@ -35,6 +35,7 @@ class Tracker(Runner):
             ]
 
         send = WebhookSender(settings.webhooks, client, clock)
+        store.editable_webhooks = {w.id for w in settings.webhooks if w.preset == "discord"}
         webhook_ids = list(send.webhooks)
         super().__init__(
             poller=Poller(store, webhook_ids, clock, sources("forecast"), sources("confirmed")),

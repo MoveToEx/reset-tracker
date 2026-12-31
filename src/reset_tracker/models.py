@@ -53,6 +53,17 @@ class ResetEvent:
     banked_source: str | None = None
 
     @property
+    def forecast_window(self) -> tuple[datetime | None, str | None]:
+        return self.expected_at, self.window_label
+
+    def forecast_changed(self, other: ResetEvent) -> bool:
+        return (
+            self.forecast_window != other.forecast_window
+            or self.probability != other.probability
+            or self.summary != other.summary
+        )
+
+    @property
     def banked_rank(self) -> int:
         return BANKED_STATES.index(self.banked_state or "unknown")
 

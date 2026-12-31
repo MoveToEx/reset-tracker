@@ -14,6 +14,7 @@ from .application.ports import (
     Stream,
 )
 from .diagnostics import log_exception, remember_webhook
+from .discord import forecast_request, forecast_result
 from .http import retry_delay
 from .providers import Provider, ProviderError
 from .templates import RenderError, WebhookConfig, render_request
@@ -77,8 +78,15 @@ class WebhookSender:
 
     def __call__(self, delivery: PendingDelivery) -> SendResult:
         webhook = self.webhooks[delivery.webhook_id]
+        forecast = webhook.preset == "discord" and delivery.event.kind == "forecast"
+        if delivery.message and not forecast:
+            return SendResult(error="discord_preset_required")
         try:
-            request = render_request(webhook, delivery.event, delivery.detected_at)
+            request = (
+                forecast_request(webhook, delivery)
+                if forecast
+                else render_request(webhook, delivery.event, delivery.detected_at)
+            )
             response = self.client.request(
                 request.method, request.url, headers=request.headers, content=request.body
             )
@@ -95,6 +103,10 @@ class WebhookSender:
             return SendResult(error=reason, retryable=not permanent)
 
         delay = retry_delay(response, self.clock()) or 0
+        if forecast:
+            result = forecast_result(delivery, response, delay)
+            if result is not None:
+                return result
         if response.is_success:
             return SendResult(delay=delay)
         status = response.status_code

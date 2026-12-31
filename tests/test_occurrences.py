@@ -331,7 +331,7 @@ def test_v1_upgrade_preserves_history_and_suppresses_pending_duplicates(tmp_path
     path = tmp_path / "old.sqlite3"
     seed_v1(path, [post(1), post(2, seconds=600)])
     with Store(path) as store:
-        assert store.connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert store.connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert count(store, "events") == count(store, "reset_sources") == 2
         assert count(store, "reset_occurrences") == 1
         assert count(store, "deliveries") == 4
